@@ -1,0 +1,10 @@
+**/bin/
+**/obj/
+**/.vs/
+**/.idea/
+**/*.user
+**/*.suo
+**/.DS_Store
+
+# Test artefacts (none today, future-proofing)
+**/TestResults/

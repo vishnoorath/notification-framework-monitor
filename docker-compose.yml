@@ -1,5 +1,6 @@
-# Redis 7 for the Notification Test Harness backend.
-# SQL Server + Kafka are remote — this is the only local dependency (PRD §3).
+# Notification Test Harness — local stack.
+# Redis is the cache (PRD §3). Backend talks to remote Kafka + SQL Server.
+# Frontend serves the React SPA via nginx and reverse-proxies REST + SSE to backend.
 services:
   redis:
     image: redis:7-alpine
@@ -14,3 +15,35 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: notif-harness-api
+    ports:
+      - "5080:5080"
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://+:5080
+      # Cross-service hostname on the compose network — see redis service above.
+      Redis__ConnectionString: redis:6379
+      # Kept for completeness; the SPA hits same-origin through nginx so CORS rarely fires.
+      Cors__AllowedOrigins__0: http://localhost:5173
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: notif-harness-web
+    ports:
+      # Host port 5173 → container nginx on 80. Matches dev-server port in the README
+      # so URLs stay the same whether the user runs `npm run dev` or `docker compose up`.
+      - "5173:80"
+    depends_on:
+      - backend
+    restart: unless-stopped

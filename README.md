@@ -1,15 +1,17 @@
 # Notification Test Harness
 
-This repo carries **two layers** — keep them straight:
+This repo carries **three layers** — keep them straight:
 
 1. **Reference implementation** — [KafkaMetadataListner/](KafkaMetadataListner/). The production-style Kafka → SQL → notification-queue listener. Used as the behavioural source of truth for what the pipeline does today. Not modified.
-2. **Test harness** — [backend/](backend/). A .NET 8 Web API that mirrors the listener's pipeline as 12 named, observable stages and surfaces every stage's `input`/`output`/`error` live over SSE. Surfaces production bugs (e.g. the `NAVARCHAR` typo in row 10010) that the listener silently swallows.
+2. **Harness backend** — [backend/](backend/). A .NET 8 Web API that mirrors the listener's pipeline as 12 named, observable stages and surfaces every stage's `input`/`output`/`error` live over SSE. Surfaces production bugs (e.g. the `NAVARCHAR` typo in row 10010) that the listener silently swallows.
+3. **Harness frontend** — [frontend/](frontend/). React 18 + Vite + TypeScript + Tailwind + shadcn-style components + Zustand. Two pages: **Envs** (CRUD + connectivity tests) and **Live** (left-rail message list + side-drawer 12-stage timeline).
 
 See [PRD.md](PRD.md) for the spec, [CLAUDE.md](CLAUDE.md) for the listener-vs-harness diff, and [PLAN.md](PLAN.md) for the harness build plan.
 
 ## Prerequisites
 
 - .NET 8 SDK (pinned via [global.json](global.json))
+- Node.js 20+ and npm
 - Docker Desktop (for Redis)
 - Network access to your remote Kafka cluster and SQL Server
 
@@ -21,10 +23,16 @@ docker compose up -d redis
 
 # 2. Boot the harness API (default: http://localhost:5080)
 dotnet run --project backend/src/NotifHarness.Api/NotifHarness.Api.csproj
+
+# 3. In another terminal, boot the frontend (default: http://localhost:5173)
+cd frontend && npm install && npm run dev
 ```
 
-Swagger UI: <http://localhost:5080/swagger>
-Health probe: `curl http://localhost:5080/healthz`
+Open <http://localhost:5173> — the SPA proxies `/api/*`, `/healthz`, `/swagger` to the backend automatically (see [frontend/vite.config.ts](frontend/vite.config.ts)).
+
+- Frontend: <http://localhost:5173>
+- Swagger UI: <http://localhost:5080/swagger>
+- Health probe: `curl http://localhost:5080/healthz`
 
 ## End-to-end flow
 
@@ -78,29 +86,19 @@ notification-tracer/
 ├── CLAUDE.md                   # repo & layer overview
 ├── PLAN.md                     # backend build plan
 ├── KafkaMetadataListner/       # reference listener — untouched
-└── backend/
-    ├── NotifHarness.sln
-    └── src/NotifHarness.Api/
-        ├── Program.cs
-        ├── appsettings.json
-        ├── Config/             # EnvStore (in-memory)
-        ├── Domain/             # DTOs, enums, parsed forms, MessageEnvelope, WorkflowEvent
-        ├── Pipeline/
-        │   ├── PipelineEngine.cs
-        │   ├── StageContext.cs
-        │   ├── IStage.cs
-        │   ├── Dsl/            # JintRunner, ReferenceSubstitutor, ExpressionResolver
-        │   └── Stages/         # 12 stages, one file each
-        ├── Services/
-        │   ├── KafkaConsumerManager.cs / KafkaConsumerService.cs
-        │   ├── FormBodyJsonConverter.cs
-        │   ├── SqlMetadataCache.cs
-        │   ├── RedisCache.cs
-        │   ├── SseBroadcaster.cs
-        │   ├── MessageRing.cs
-        │   ├── KafkaTester.cs
-        │   └── SqlConnectionStringFactory.cs
-        └── Controllers/        # EnvsController, SseController
+├── backend/                    # harness API (see PLAN.md)
+│   ├── NotifHarness.sln
+│   └── src/NotifHarness.Api/
+└── frontend/                   # React 18 + Vite + TS + Tailwind SPA
+    ├── package.json
+    ├── vite.config.ts          # proxies /api, /healthz, /swagger → :5080
+    ├── tailwind.config.js
+    └── src/
+        ├── main.tsx, App.tsx
+        ├── pages/              # EnvConfig.tsx, TestUi.tsx
+        ├── components/         # Layout, MessageList, WorkflowDiagram, StageCard, theme-toggle, ui/*
+        ├── lib/                # api.ts (10 endpoints), sse.ts, utils.ts
+        └── store/              # envStore, workflowStore (Zustand)
 ```
 
 ## Notes
