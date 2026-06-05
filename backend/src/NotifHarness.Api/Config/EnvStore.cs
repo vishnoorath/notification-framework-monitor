@@ -68,6 +68,19 @@ public sealed class EnvStore
         return true;
     }
 
+    /// <summary>
+    /// Persist + cache an edited env. Does NOT raise events — by design (the user
+    /// asked for edit to leave the running Kafka consumer alone; the consumer keeps
+    /// using the captured EnvConfig from its constructor until manually Stop+Play).
+    /// </summary>
+    public EnvConfig? Update(EnvConfig env)
+    {
+        if (!_envs.ContainsKey(env.EnvId)) return null;
+        if (!_repo.Update(env)) return null;
+        _envs[env.EnvId] = env;
+        return env;
+    }
+
     public EnvConfig? Get(string envId) =>
         _envs.TryGetValue(envId, out var e) ? e : null;
 

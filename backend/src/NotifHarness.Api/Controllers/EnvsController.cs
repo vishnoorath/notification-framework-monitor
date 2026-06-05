@@ -77,6 +77,40 @@ public sealed class EnvsController : ControllerBase
         return NoContent();
     }
 
+    // PUT /api/envs/{id} — edit env. Persisted to SQLite; the running Kafka consumer
+    // is NOT touched (use Stop + Play on the Live page to apply config changes).
+    // Password: omit or leave blank in the request to keep the existing one.
+    [HttpPut("{id}")]
+    public ActionResult<EnvConfigSanitized> Update(string id, [FromBody] CreateEnvRequest req)
+    {
+        var existing = _envs.Get(id);
+        if (existing is null) return NotFound();
+        if (req?.Kafka is null || req.Sql is null)
+            return Problem(detail: "kafka and sql sections are required", statusCode: 400);
+        if (string.IsNullOrWhiteSpace(req.Kafka.BrokerHost) || req.Kafka.Port <= 0 || string.IsNullOrWhiteSpace(req.Kafka.Topic))
+            return Problem(detail: "kafka.brokerHost, kafka.port, kafka.topic are required", statusCode: 400);
+        if (string.IsNullOrWhiteSpace(req.Sql.Server) || string.IsNullOrWhiteSpace(req.Sql.Database))
+            return Problem(detail: "sql.server, sql.database are required", statusCode: 400);
+        if (req.Sql.Auth == SqlAuthMode.Sql && string.IsNullOrEmpty(req.Sql.Username))
+            return Problem(detail: "sql.username is required when sql.auth = 'sql'", statusCode: 400);
+
+        // Password preserve-on-blank: if the client didn't send a new one, keep the stored value.
+        var nextPassword = string.IsNullOrEmpty(req.Sql.Password) ? existing.Sql.Password : req.Sql.Password;
+
+        var updated = existing with
+        {
+            Name = req.Name,
+            Kafka = new KafkaConfig(req.Kafka.BrokerHost, req.Kafka.Port, req.Kafka.Topic, req.Kafka.OffsetReset, req.Kafka.ConsumerGroup),
+            Sql = new SqlConfig(req.Sql.Server, req.Sql.Database, req.Sql.Auth, req.Sql.Username, nextPassword, req.Sql.TrustServerCert),
+            // EnvId and CreatedAt are preserved.
+        };
+
+        var result = _envs.Update(updated);
+        if (result is null) return NotFound();
+        _log.LogInformation("updated env {EnvId} ({Name}) — consumer NOT restarted (use Stop + Play to apply)", id, result.Name);
+        return Ok(result.Sanitize());
+    }
+
     // POST /api/envs/{id}/test/kafka — PRD §8 endpoint #5
     [HttpPost("{id}/test/kafka")]
     public async Task<ActionResult<KafkaTestResult>> TestKafka(string id, CancellationToken ct)

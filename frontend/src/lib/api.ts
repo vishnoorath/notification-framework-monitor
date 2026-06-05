@@ -89,6 +89,17 @@ export interface Counts {
   lang: number;
 }
 
+export type ConsumerState = "stopped" | "starting" | "running" | "paused" | "failed";
+
+export interface ConsumerStatus {
+  envId: string;
+  state: ConsumerState;
+  startedAt?: string | null;
+  lastActivityAt?: string | null;
+  lastError?: string | null;
+  assignment: string[];
+}
+
 export interface WorkflowEvent {
   messageId: string;
   envId: string;
@@ -154,6 +165,8 @@ export const api = {
   getEnv: (id: string) => request<EnvConfigSanitized>(`/api/envs/${id}`),
   createEnv: (body: CreateEnvRequest) =>
     request<{ envId: string }>("/api/envs", { method: "POST", body: JSON.stringify(body) }),
+  updateEnv: (id: string, body: CreateEnvRequest) =>
+    request<EnvConfigSanitized>(`/api/envs/${id}`, { method: "PUT", body: JSON.stringify(body) }),
   deleteEnv: (id: string) => request<void>(`/api/envs/${id}`, { method: "DELETE" }),
   testKafka: (id: string) => request<KafkaTestResult>(`/api/envs/${id}/test/kafka`, { method: "POST" }),
   testSql: (id: string) => request<SqlTestResult>(`/api/envs/${id}/test/sql`, { method: "POST" }),
@@ -161,6 +174,13 @@ export const api = {
   counts: (id: string) => request<Counts>(`/api/envs/${id}/meta/counts`),
   messages: (id: string, limit = 50) =>
     request<MessageSummary[]>(`/api/envs/${id}/messages?limit=${limit}`),
+  consumer: {
+    status: (id: string) => request<ConsumerStatus>(`/api/envs/${id}/consumer`),
+    play:   (id: string) => request<ConsumerStatus>(`/api/envs/${id}/consumer/play`,   { method: "POST" }),
+    pause:  (id: string) => request<ConsumerStatus>(`/api/envs/${id}/consumer/pause`,  { method: "POST" }),
+    stop:   (id: string) => request<ConsumerStatus>(`/api/envs/${id}/consumer/stop`,   { method: "POST" }),
+    reread: (id: string) => request<ConsumerStatus>(`/api/envs/${id}/consumer/reread`, { method: "POST" }),
+  },
 };
 
 export { ApiError };

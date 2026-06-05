@@ -5,7 +5,8 @@ using NotifHarness.Api.Domain;
 namespace NotifHarness.Api.Services;
 
 // IHostedService singleton. Owns one KafkaConsumerService per env.
-// Subscribes to EnvStore.OnAdded / OnRemoved so consumers come and go automatically.
+// Subscribes to EnvStore.OnAdded / OnRemoved so consumers come and go automatically,
+// and exposes Play/Pause/Stop/Reread + GetStatus so the UI can drive them per env.
 public sealed class KafkaConsumerManager : IHostedService
 {
     private readonly EnvStore _envStore;
@@ -31,7 +32,8 @@ public sealed class KafkaConsumerManager : IHostedService
         _envStore.OnAdded += OnEnvAdded;
         _envStore.OnRemoved += OnEnvRemoved;
 
-        // If any envs are already in the store (e.g. after a future persistence layer), start them.
+        // Auto-start consumers for every env already in the store (including the ones
+        // rehydrated from SQLite at boot).
         foreach (var env in _envStore.All())
         {
             _ = OnEnvAdded(env);
@@ -71,4 +73,92 @@ public sealed class KafkaConsumerManager : IHostedService
             svc.Dispose();
         }
     }
+
+    // ---- UI-driven controls ----
+
+    /// <summary>Resume from paused, restart from stopped, or no-op if already running.</summary>
+    public async Task<ConsumerStatusDto?> PlayAsync(string envId)
+    {
+        var env = _envStore.Get(envId);
+        if (env is null) return null;
+
+        if (_consumers.TryGetValue(envId, out var existing))
+        {
+            if (existing.State == ConsumerState.Paused)
+            {
+                existing.Resume();
+            }
+            else if (existing.State == ConsumerState.Stopped || existing.State == ConsumerState.Failed)
+            {
+                // Re-create from current env config (picks up any edits since last start).
+                await existing.StopAsync();
+                existing.Dispose();
+                _consumers.TryRemove(envId, out _);
+                await SpawnAsync(env);
+            }
+            // Running / Starting: no-op.
+        }
+        else
+        {
+            await SpawnAsync(env);
+        }
+        return GetStatus(envId);
+    }
+
+    public ConsumerStatusDto? PauseAsync(string envId)
+    {
+        if (_envStore.Get(envId) is null) return null;
+        if (_consumers.TryGetValue(envId, out var svc)) svc.Pause();
+        return GetStatus(envId);
+    }
+
+    public async Task<ConsumerStatusDto?> ConsumerStopAsync(string envId)
+    {
+        if (_envStore.Get(envId) is null) return null;
+        if (_consumers.TryRemove(envId, out var svc))
+        {
+            await svc.StopAsync();
+            svc.Dispose();
+        }
+        return GetStatus(envId);
+    }
+
+    /// <summary>Seek-to-beginning on all assigned partitions. Idempotent.</summary>
+    public ConsumerStatusDto? RereadAsync(string envId)
+    {
+        if (_envStore.Get(envId) is null) return null;
+        if (_consumers.TryGetValue(envId, out var svc)) svc.RequestReread();
+        return GetStatus(envId);
+    }
+
+    public ConsumerStatusDto? GetStatus(string envId)
+    {
+        if (_envStore.Get(envId) is null) return null;
+        if (_consumers.TryGetValue(envId, out var svc))
+        {
+            return new ConsumerStatusDto(
+                EnvId: envId,
+                State: svc.State,
+                StartedAt: svc.StartedAt,
+                LastActivityAt: svc.LastActivityAt,
+                LastError: svc.LastError,
+                Assignment: svc.Assignment);
+        }
+        return new ConsumerStatusDto(envId, ConsumerState.Stopped, null, null, null, Array.Empty<string>());
+    }
+
+    private Task SpawnAsync(EnvConfig env)
+    {
+        var svc = new KafkaConsumerService(env, _scopeFactory, _loggerFactory.CreateLogger<KafkaConsumerService>());
+        _consumers[env.EnvId] = svc;
+        return svc.StartAsync();
+    }
 }
+
+public record ConsumerStatusDto(
+    string EnvId,
+    ConsumerState State,
+    DateTimeOffset? StartedAt,
+    DateTimeOffset? LastActivityAt,
+    string? LastError,
+    IReadOnlyList<string> Assignment);

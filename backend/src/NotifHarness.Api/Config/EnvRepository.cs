@@ -144,6 +144,41 @@ public sealed class EnvRepository
         return cmd.ExecuteNonQuery() > 0;
     }
 
+    public bool Update(EnvConfig env)
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+            UPDATE envs SET
+                name                  = $name,
+                kafka_broker_host     = $brokerHost,
+                kafka_port            = $port,
+                kafka_topic           = $topic,
+                kafka_offset_reset    = $offsetReset,
+                kafka_consumer_group  = $consumerGroup,
+                sql_server            = $server,
+                sql_database          = $database,
+                sql_auth              = $auth,
+                sql_username          = $username,
+                sql_password          = $password,
+                sql_trust_server_cert = $trustCert
+            WHERE env_id = $envId;";
+        cmd.Parameters.AddWithValue("$envId",          env.EnvId);
+        cmd.Parameters.AddWithValue("$name",           (object?)env.Name ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$brokerHost",     env.Kafka.BrokerHost);
+        cmd.Parameters.AddWithValue("$port",           env.Kafka.Port);
+        cmd.Parameters.AddWithValue("$topic",          env.Kafka.Topic);
+        cmd.Parameters.AddWithValue("$offsetReset",    env.Kafka.OffsetReset.ToString());
+        cmd.Parameters.AddWithValue("$consumerGroup",  (object?)env.Kafka.ConsumerGroup ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$server",         env.Sql.Server);
+        cmd.Parameters.AddWithValue("$database",       env.Sql.Database);
+        cmd.Parameters.AddWithValue("$auth",           env.Sql.Auth.ToString());
+        cmd.Parameters.AddWithValue("$username",       (object?)env.Sql.Username ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$password",       (object?)env.Sql.Password ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$trustCert",      env.Sql.TrustServerCert ? 1 : 0);
+        return cmd.ExecuteNonQuery() > 0;
+    }
+
     private SqliteConnection Open()
     {
         var conn = new SqliteConnection(_connectionString);

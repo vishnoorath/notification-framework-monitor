@@ -10,6 +10,7 @@ interface EnvState {
 
   refresh: () => Promise<void>;
   create: (req: CreateEnvRequest) => Promise<string>;
+  update: (id: string, req: CreateEnvRequest) => Promise<void>;
   remove: (id: string) => Promise<void>;
   select: (id: string | null) => void;
 }
@@ -42,6 +43,11 @@ export const useEnvStore = create<EnvState>((set, get) => ({
     await get().refresh();
     set({ selectedEnvId: envId });
     return envId;
+  },
+
+  update: async (id, req) => {
+    await api.updateEnv(id, req);
+    await get().refresh();
   },
 
   remove: async (id) => {

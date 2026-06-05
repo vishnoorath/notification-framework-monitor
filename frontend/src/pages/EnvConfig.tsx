@@ -3,6 +3,7 @@ import {
   AlertCircle,
   CheckCircle2,
   Database,
+  Pencil,
   Plug,
   Plus,
   RefreshCw,
@@ -35,6 +36,7 @@ import { useEnvStore } from "@/store/envStore";
 import {
   api,
   type CreateEnvRequest,
+  type EnvConfigSanitized,
   type KafkaTestResult,
   type OffsetReset,
   type SqlAuthMode,
@@ -52,6 +54,7 @@ type ProbeResult =
 export function EnvConfig() {
   const { envs, loading, error, refresh, remove } = useEnvStore();
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [editTarget, setEditTarget] = useState<EnvConfigSanitized | null>(null);
   const [probes, setProbes] = useState<Record<string, ProbeResult>>({});
   const [counts, setCounts] = useState<Record<string, { meta: number; lang: number } | "loading" | "error">>({});
 
@@ -160,14 +163,24 @@ export function EnvConfig() {
                           created {timeAgo(env.createdAt)}
                         </CardDescription>
                       </div>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        aria-label="Delete env"
-                        onClick={() => void remove(env.envId)}
-                      >
-                        <Trash2 />
-                      </Button>
+                      <div className="flex items-center gap-1">
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          aria-label="Edit env"
+                          onClick={() => setEditTarget(env)}
+                        >
+                          <Pencil />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          aria-label="Delete env"
+                          onClick={() => void remove(env.envId)}
+                        >
+                          <Trash2 />
+                        </Button>
+                      </div>
                     </div>
                   </CardHeader>
                   <CardContent className="flex flex-col gap-3 text-sm">
@@ -223,7 +236,15 @@ export function EnvConfig() {
         )}
       </div>
 
-      <CreateEnvDialog open={dialogOpen} onOpenChange={setDialogOpen} />
+      <EnvFormDialog
+        open={dialogOpen}
+        onOpenChange={setDialogOpen}
+      />
+      <EnvFormDialog
+        open={editTarget !== null}
+        onOpenChange={(v) => { if (!v) setEditTarget(null); }}
+        edit={editTarget}
+      />
     </div>
   );
 }
@@ -318,7 +339,7 @@ function ProbeResultView({ probe }: { probe: ProbeResult }) {
   );
 }
 
-// ---------- create-env dialog ----------
+// ---------- create / edit dialog ----------
 
 interface FormState {
   name: string;
@@ -350,16 +371,45 @@ const emptyForm: FormState = {
   sqlTrust: true,
 };
 
-function CreateEnvDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (v: boolean) => void }) {
+function formFromEnv(env: EnvConfigSanitized): FormState {
+  return {
+    name: env.name ?? "",
+    kafkaHost: env.kafka.brokerHost,
+    kafkaPort: String(env.kafka.port),
+    kafkaTopic: env.kafka.topic,
+    kafkaOffset: env.kafka.offsetReset,
+    kafkaGroup: env.kafka.consumerGroup ?? "",
+    sqlServer: env.sql.server,
+    sqlDatabase: env.sql.database,
+    sqlAuth: env.sql.auth,
+    sqlUser: env.sql.username ?? "",
+    sqlPassword: "",                              // leave blank to preserve existing
+    sqlTrust: env.sql.trustServerCert,
+  };
+}
+
+interface EnvFormDialogProps {
+  open: boolean;
+  onOpenChange: (v: boolean) => void;
+  /** When set, the dialog is in edit mode for this env. */
+  edit?: EnvConfigSanitized | null;
+}
+
+function EnvFormDialog({ open, onOpenChange, edit = null }: EnvFormDialogProps) {
   const create = useEnvStore((s) => s.create);
+  const update = useEnvStore((s) => s.update);
   const [form, setForm] = useState<FormState>(emptyForm);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  function reset() {
-    setForm(emptyForm);
+  // Hydrate the form whenever the dialog opens for a new target.
+  useEffect(() => {
+    if (!open) return;
     setError(null);
-  }
+    setForm(edit ? formFromEnv(edit) : emptyForm);
+  }, [open, edit]);
+
+  const isEdit = edit !== null;
 
   async function submit() {
     setSubmitting(true);
@@ -381,12 +431,16 @@ function CreateEnvDialog({ open, onOpenChange }: { open: boolean; onOpenChange: 
           database: form.sqlDatabase.trim(),
           auth: form.sqlAuth,
           username: form.sqlAuth === "sql" ? form.sqlUser : undefined,
-          password: form.sqlAuth === "sql" ? form.sqlPassword : undefined,
+          // In edit mode, empty password = "keep existing" (backend preserves it).
+          password: form.sqlAuth === "sql" ? (form.sqlPassword || undefined) : undefined,
           trustServerCert: form.sqlTrust,
         },
       };
-      await create(req);
-      reset();
+      if (isEdit && edit) {
+        await update(edit.envId, req);
+      } else {
+        await create(req);
+      }
       onOpenChange(false);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -396,12 +450,14 @@ function CreateEnvDialog({ open, onOpenChange }: { open: boolean; onOpenChange: 
   }
 
   return (
-    <Dialog open={open} onOpenChange={(v) => { onOpenChange(v); if (!v) reset(); }}>
+    <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-2xl">
         <DialogHeader>
-          <DialogTitle>New environment</DialogTitle>
+          <DialogTitle>{isEdit ? `Edit ${edit?.name || edit?.envId}` : "New environment"}</DialogTitle>
           <DialogDescription>
-            Kafka + SQL Server connection details. Password is stored server-side only and never echoed back.
+            {isEdit
+              ? "Changes are persisted immediately. The running Kafka consumer keeps the old config — use Stop + Play on the Live page to apply broker / topic / SQL changes."
+              : "Kafka + SQL Server connection details. Password is stored server-side only and never echoed back."}
           </DialogDescription>
         </DialogHeader>
 
@@ -490,8 +546,15 @@ function CreateEnvDialog({ open, onOpenChange }: { open: boolean; onOpenChange: 
                     <Input id="s-user" autoComplete="off" value={form.sqlUser} onChange={(e) => setForm({ ...form, sqlUser: e.target.value })} />
                   </div>
                   <div className="grid gap-2">
-                    <Label htmlFor="s-pass">Password</Label>
-                    <Input id="s-pass" type="password" autoComplete="new-password" value={form.sqlPassword} onChange={(e) => setForm({ ...form, sqlPassword: e.target.value })} />
+                    <Label htmlFor="s-pass">{isEdit ? "Password (leave blank to keep current)" : "Password"}</Label>
+                    <Input
+                      id="s-pass"
+                      type="password"
+                      autoComplete="new-password"
+                      placeholder={isEdit ? "•••••••• (unchanged)" : ""}
+                      value={form.sqlPassword}
+                      onChange={(e) => setForm({ ...form, sqlPassword: e.target.value })}
+                    />
                   </div>
                 </>
               )}
@@ -506,9 +569,9 @@ function CreateEnvDialog({ open, onOpenChange }: { open: boolean; onOpenChange: 
         </div>
 
         <DialogFooter>
-          <Button variant="ghost" onClick={() => { onOpenChange(false); reset(); }}>Cancel</Button>
+          <Button variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button onClick={() => void submit()} disabled={submitting}>
-            {submitting ? "Creating…" : "Create env"}
+            {submitting ? (isEdit ? "Saving…" : "Creating…") : (isEdit ? "Save changes" : "Create env")}
           </Button>
         </DialogFooter>
       </DialogContent>

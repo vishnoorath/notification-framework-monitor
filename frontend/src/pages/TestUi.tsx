@@ -14,6 +14,7 @@ import { Badge } from "@/components/ui/badge";
 import { MessageList } from "@/components/MessageList";
 import { WorkflowDiagram } from "@/components/WorkflowDiagram";
 import { StageCard } from "@/components/StageCard";
+import { ConsumerControls } from "@/components/ConsumerControls";
 import { useEnvStore } from "@/store/envStore";
 import { useWorkflowStore } from "@/store/workflowStore";
 import { connectSse } from "@/lib/sse";
@@ -116,6 +117,7 @@ export function TestUi() {
               )}
             </Badge>
           )}
+          {selectedEnvId && <ConsumerControls envId={selectedEnvId} />}
           {wf.messageIds.length > 0 && (
             <Button variant="ghost" size="sm" onClick={() => wf.clear()}>
               <Trash2 /> Clear
