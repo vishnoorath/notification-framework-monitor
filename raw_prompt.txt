@@ -1,0 +1,42 @@
+I want to build an ReatcJS Vite UI + backend app in dotNet core 8.0 c#
+
+Create an Enviornment :
+Env will have the ability to configure a Kafka Topic. Broker IP, Port, Topic, Offset. It uses PLAINTEXT
+Env will have the ability to configure a SQL Server Database Connection.
+
+Once a DB COnnection and Kafk Topic are configured, a Test UI will come up which will
+1. Read from the DB the tables
+	a. tbl_NotificationFrameworkMetaData
+
+Column_name	Type	Computed	Length	Prec	Scale	Nullable	TrimTrailingBlanks	FixedLenNullInSource	Collation
+NotificationFrameworkMetaDataId	bigint	no	8	19   	0    	no	(n/a)	(n/a)	NULL
+UrlPath	varchar	no	1024	     	     	no	no	no	SQL_Latin1_General_CP1_CI_AS
+SourceApplication	varchar	no	128	     	     	no	no	no	SQL_Latin1_General_CP1_CI_AS
+GuardCondition	varchar	no	-1	     	     	yes	no	yes	SQL_Latin1_General_CP1_CI_AS
+InputMapping	varchar	no	-1	     	     	no	no	no	SQL_Latin1_General_CP1_CI_AS
+SQLText	varchar	no	-1	     	     	no	no	no	SQL_Latin1_General_CP1_CI_AS
+SQLClass	varchar	no	4	     	     	no	no	no	SQL_Latin1_General_CP1_CI_AS
+OutputMapping	varchar	no	-1	     	     	no	no	no	SQL_Latin1_General_CP1_CI_AS
+ReceiverMapping	varchar	no	-1	     	     	no	no	no	SQL_Latin1_General_CP1_CI_AS
+AppRoute	varchar	no	512	     	     	no	no	no	SQL_Latin1_General_CP1_CI_AS
+IsActive	bit	no	1	     	     	no	(n/a)	(n/a)	NULL
+
+	b. tbl_MessageLangVariant
+
+Column_name	Type	Computed	Length	Prec	Scale	Nullable	TrimTrailingBlanks	FixedLenNullInSource	Collation
+MessageLangVariantId	bigint	no	8	19   	0    	no	(n/a)	(n/a)	NULL
+LangCode	varchar	no	2	     	     	no	no	no	SQL_Latin1_General_CP1_CI_AS
+TransmissionType	varchar	no	4	     	     	no	no	no	SQL_Latin1_General_CP1_CI_AS
+Msg91TemplateId	varchar	no	48	     	     	yes	no	yes	SQL_Latin1_General_CP1_CI_AS
+PushNotifHeader	nvarchar	no	512	     	     	yes	(n/a)	(n/a)	SQL_Latin1_General_CP1_CI_AS
+PushNotifBody	nvarchar	no	2048	     	     	yes	(n/a)	(n/a)	SQL_Latin1_General_CP1_CI_AS
+IsActive	bit	no	1	     	     	no	(n/a)	(n/a)	NULL
+NotificationFrameworkMetaDataId	bigint	no	8	19   	0    	no	(n/a)	(n/a)	NULL
+
+	c. Cache this information in Redis: Redis will run locally in docker
+
+2. Application will monitor the topic of the Kafka and when a topic arrives
+	a. match if the URL in the message key matches the UrlPath from tbl_NotificationFrameworkMetaData
+	b. Use the logic provided in folder KafkaMetadataListenr to understand how the configuration from the two tables is used.
+        c. Provide via Server Sent Events a realtime map of messages which are configured what paths they took and errors if any via a visual Workflow like UI. showing the steps and outcomes. Take inspiration from any BRE Engine UI display
+

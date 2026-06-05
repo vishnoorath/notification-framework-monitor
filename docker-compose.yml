@@ -1,0 +1,16 @@
+# Redis 7 for the Notification Test Harness backend.
+# SQL Server + Kafka are remote — this is the only local dependency (PRD §3).
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: notif-harness-redis
+    ports:
+      - "6379:6379"
+    restart: unless-stopped
+    # Pure cache — no persistence. `reload-cache` always repopulates from SQL.
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
