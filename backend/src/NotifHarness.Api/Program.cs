@@ -46,6 +46,7 @@ builder.Services.AddSingleton<IConnectionMultiplexer>(_ =>
 // Services are wired incrementally in later build steps:
 // - (nothing left — KafkaConsumerManager registered below in step 12)
 
+builder.Services.AddSingleton<EnvRepository>();
 builder.Services.AddSingleton<EnvStore>();
 builder.Services.AddSingleton<NotifHarness.Api.Services.RedisCache>();
 builder.Services.AddSingleton<NotifHarness.Api.Services.SqlMetadataCache>();

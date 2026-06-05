@@ -1,39 +1,49 @@
-// Thin wrapper around EventSource for /api/sse/stream.
-// PRD §7.5 framing: `event: workflow\ndata: <json>\n\n` + `event: heartbeat\ndata: {ts}\n\n` every 15s.
+// Main-thread wrapper around sse.worker.ts.
+// Returns a teardown function; caller is expected to invoke on env change / unmount.
 
+import SseWorkerCtor from "./sse.worker.ts?worker";
 import type { WorkflowEvent } from "./api";
 
 export interface SseHandlers {
-  onWorkflow: (ev: WorkflowEvent) => void;
+  /** Called once per batch of parsed workflow events (one Zustand set() per call). */
+  onBatch: (events: WorkflowEvent[]) => void;
   onHeartbeat?: (ts: string) => void;
   onOpen?: () => void;
-  onError?: (e: Event) => void;
+  onError?: (message?: string) => void;
+}
+
+interface OutMsg {
+  type: "batch" | "heartbeat" | "open" | "error";
+  events?: WorkflowEvent[];
+  ts?: string;
+  message?: string;
 }
 
 export function connectSse(envId: string, handlers: SseHandlers): () => void {
-  const url = `/api/sse/stream?envId=${encodeURIComponent(envId)}`;
-  const es = new EventSource(url);
+  const worker = new SseWorkerCtor();
 
-  es.addEventListener("workflow", (e) => {
-    try {
-      const parsed = JSON.parse((e as MessageEvent).data) as WorkflowEvent;
-      handlers.onWorkflow(parsed);
-    } catch (err) {
-      console.warn("SSE workflow parse error", err);
+  worker.addEventListener("message", (e: MessageEvent<OutMsg>) => {
+    const msg = e.data;
+    switch (msg.type) {
+      case "batch":
+        if (msg.events) handlers.onBatch(msg.events);
+        break;
+      case "heartbeat":
+        handlers.onHeartbeat?.(msg.ts ?? new Date().toISOString());
+        break;
+      case "open":
+        handlers.onOpen?.();
+        break;
+      case "error":
+        handlers.onError?.(msg.message);
+        break;
     }
   });
 
-  es.addEventListener("heartbeat", (e) => {
-    try {
-      const data = JSON.parse((e as MessageEvent).data) as { ts: string };
-      handlers.onHeartbeat?.(data.ts);
-    } catch {
-      handlers.onHeartbeat?.(new Date().toISOString());
-    }
-  });
+  worker.postMessage({ type: "start", envId });
 
-  es.onopen = () => handlers.onOpen?.();
-  es.onerror = (e) => handlers.onError?.(e);
-
-  return () => es.close();
+  return () => {
+    try { worker.postMessage({ type: "stop" }); } catch { /* worker may already be terminated */ }
+    worker.terminate();
+  };
 }

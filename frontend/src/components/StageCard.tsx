@@ -1,3 +1,4 @@
+import { memo, useMemo, useState } from "react";
 import {
   AlertCircle,
   Ban,
@@ -9,6 +10,7 @@ import {
 import type { LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import type { StageStatus, WorkflowEvent } from "@/lib/api";
 
 const statusMeta: Record<StageStatus, { label: string; icon: LucideIcon; klass: string }> = {
@@ -79,19 +81,66 @@ export function StageCard({ event, stageName }: { event?: WorkflowEvent; stageNa
   );
 }
 
-function JsonPanel({ title, value }: { title: string; value: unknown }) {
+// Stringification cap. sql_exec output for one row of, say, a 60-column table can
+// easily run into tens of KB; lang_resolve dispatch items even more. Without this
+// cap, opening the drawer for one of those stages hung the main thread for ~1s.
+//
+// We render the first DEFAULT_LIMIT chars and let the user opt in to the rest.
+const DEFAULT_LIMIT = 32 * 1024;
+
+const JsonPanel = memo(function JsonPanel({ title, value }: { title: string; value: unknown }) {
+  const [expanded, setExpanded] = useState(false);
+
+  // Re-stringifies only when `value` identity or `expanded` changes — NOT on every parent re-render.
+  const { text, truncated, fullSize } = useMemo(() => {
+    if (value === undefined || value === null) {
+      return { text: "", truncated: false, fullSize: 0 };
+    }
+    let full: string;
+    try {
+      full = JSON.stringify(value, null, 2);
+    } catch (err) {
+      return {
+        text: `[unserializable] ${err instanceof Error ? err.message : String(err)}`,
+        truncated: false,
+        fullSize: 0,
+      };
+    }
+    if (!expanded && full.length > DEFAULT_LIMIT) {
+      return {
+        text: full.slice(0, DEFAULT_LIMIT) + "\n\n… [truncated]",
+        truncated: true,
+        fullSize: full.length,
+      };
+    }
+    return { text: full, truncated: false, fullSize: full.length };
+  }, [value, expanded]);
+
   return (
     <div className="flex min-h-0 flex-col rounded-md border bg-muted/30">
-      <div className="border-b px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-        {title}
+      <div className="flex items-center justify-between gap-2 border-b px-3 py-1.5">
+        <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+          {title}
+        </span>
+        {truncated && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-6 px-2 text-[10px] uppercase tracking-wide"
+            onClick={() => setExpanded(true)}
+          >
+            show all · {(fullSize / 1024).toFixed(1)} KB
+          </Button>
+        )}
       </div>
       <pre className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-all p-3 font-mono text-xs">
         {value === undefined || value === null ? (
           <span className="text-muted-foreground">—</span>
         ) : (
-          JSON.stringify(value, null, 2)
+          text
         )}
       </pre>
     </div>
   );
-}
+});

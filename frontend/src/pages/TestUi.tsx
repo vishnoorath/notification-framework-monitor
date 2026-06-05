@@ -51,7 +51,7 @@ export function TestUi() {
     })();
 
     const close = connectSse(selectedEnvId, {
-      onWorkflow: (ev) => wf.ingest(ev),
+      onBatch: (events) => wf.ingestBatch(events),
       onHeartbeat: (ts) => wf.setHeartbeat(ts),
       onOpen: () => wf.setConnected(true),
       onError: () => wf.setConnected(false),

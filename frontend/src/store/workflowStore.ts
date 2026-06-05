@@ -28,13 +28,51 @@ interface WorkflowState {
   setEnv: (envId: string | null) => void;
   setConnected: (b: boolean) => void;
   setHeartbeat: (ts: string) => void;
-  ingest: (ev: WorkflowEvent) => void;
+  /**
+   * Apply a batch of workflow events with ONE Zustand set() at the end.
+   * This is the main performance lever for high event rates — previously
+   * each event triggered its own messages-map spread and re-render.
+   */
+  ingestBatch: (events: WorkflowEvent[]) => void;
   hydrate: (msgs: { messageId: string; envId: string; receivedAt: string; finalStatus: StageStatus; key?: string | null; totalDurationMs: number; events: WorkflowEvent[] }[]) => void;
   select: (messageId: string | null) => void;
   clear: () => void;
 }
 
 const MAX_MESSAGES = 500;       // mirrors backend ring cap
+
+function mergeEvent(existing: LiveMessage | undefined, ev: WorkflowEvent): LiveMessage {
+  const stageKey = ev.stage;
+  if (existing) {
+    return {
+      ...existing,
+      lastUpdateAt: ev.startedAt,
+      finalStatus: ev.status,
+      totalDurationMs: existing.totalDurationMs + (ev.durationMs ?? 0),
+      stages: { ...existing.stages, [stageKey]: ev },
+      order: existing.order.includes(stageKey) ? existing.order : [...existing.order, stageKey],
+      key:
+        existing.key ??
+        (stageKey === "received"
+          ? (ev.output as { key?: string } | undefined)?.key ?? undefined
+          : undefined),
+    };
+  }
+  return {
+    messageId: ev.messageId,
+    envId: ev.envId,
+    firstSeenAt: ev.startedAt,
+    lastUpdateAt: ev.startedAt,
+    key:
+      stageKey === "received"
+        ? (ev.output as { key?: string } | undefined)?.key ?? undefined
+        : undefined,
+    finalStatus: ev.status,
+    totalDurationMs: ev.durationMs ?? 0,
+    stages: { [stageKey]: ev },
+    order: [stageKey],
+  };
+}
 
 export const useWorkflowStore = create<WorkflowState>((set, get) => ({
   envId: null,
@@ -46,67 +84,54 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
 
   setEnv: (envId) => {
     if (get().envId === envId) return;
-    set({ envId, messages: {}, messageIds: [], selectedMessageId: null, connected: false, lastHeartbeatAt: null });
+    set({
+      envId,
+      messages: {},
+      messageIds: [],
+      selectedMessageId: null,
+      connected: false,
+      lastHeartbeatAt: null,
+    });
   },
   setConnected: (b) => set({ connected: b }),
   setHeartbeat: (ts) => set({ lastHeartbeatAt: ts }),
 
-  ingest: (ev) => {
+  ingestBatch: (events) => {
+    if (events.length === 0) return;
     const state = get();
-    if (state.envId && ev.envId !== state.envId) return;
+    // Filter to current env if set (worker may straggle on a previous env after switching).
+    const envFilter = state.envId;
+    const filtered = envFilter ? events.filter((e) => e.envId === envFilter) : events;
+    if (filtered.length === 0) return;
 
-    const existing = state.messages[ev.messageId];
-    const stageKey = ev.stage;
-
-    let next: LiveMessage;
-    if (existing) {
-      next = {
-        ...existing,
-        lastUpdateAt: ev.startedAt,
-        finalStatus: ev.status,
-        totalDurationMs: existing.totalDurationMs + (ev.durationMs ?? 0),
-        stages: { ...existing.stages, [stageKey]: ev },
-        order: existing.order.includes(stageKey) ? existing.order : [...existing.order, stageKey],
-        key:
-          existing.key ??
-          (stageKey === "received"
-            ? (ev.output as { key?: string } | undefined)?.key ?? undefined
-            : undefined),
-      };
-    } else {
-      next = {
-        messageId: ev.messageId,
-        envId: ev.envId,
-        firstSeenAt: ev.startedAt,
-        lastUpdateAt: ev.startedAt,
-        key:
-          stageKey === "received"
-            ? (ev.output as { key?: string } | undefined)?.key ?? undefined
-            : undefined,
-        finalStatus: ev.status,
-        totalDurationMs: ev.durationMs ?? 0,
-        stages: { [stageKey]: ev },
-        order: [stageKey],
-      };
-    }
-
+    // Shallow clones — mutated in-place during the loop, applied via one set() at the end.
+    const messages: Record<string, LiveMessage> = { ...state.messages };
     let messageIds = state.messageIds;
-    if (!existing) {
-      messageIds = [ev.messageId, ...state.messageIds];
-      if (messageIds.length > MAX_MESSAGES) {
-        const dropped = messageIds.slice(MAX_MESSAGES);
-        messageIds = messageIds.slice(0, MAX_MESSAGES);
-        const messages = { ...state.messages, [ev.messageId]: next };
-        for (const id of dropped) delete messages[id];
-        set({ messages, messageIds });
-        return;
+    let messageIdsCloned = false;
+
+    for (const ev of filtered) {
+      const existing = messages[ev.messageId];
+      messages[ev.messageId] = mergeEvent(existing, ev);
+      if (!existing) {
+        if (!messageIdsCloned) {
+          messageIds = messageIds.slice();
+          messageIdsCloned = true;
+        }
+        messageIds.unshift(ev.messageId);
       }
     }
 
-    set({
-      messages: { ...state.messages, [ev.messageId]: next },
-      messageIds,
-    });
+    // Apply ring cap once at the end of the batch.
+    if (messageIds.length > MAX_MESSAGES) {
+      if (!messageIdsCloned) {
+        messageIds = messageIds.slice();
+        messageIdsCloned = true;
+      }
+      const dropped = messageIds.splice(MAX_MESSAGES);
+      for (const id of dropped) delete messages[id];
+    }
+
+    set({ messages, messageIds });
   },
 
   hydrate: (msgs) => {

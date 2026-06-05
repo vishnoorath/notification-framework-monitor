@@ -104,7 +104,18 @@ notification-tracer/
 ## Notes
 
 - Passwords are never echoed by any `GET` endpoint (PRD §8). They live server-side only.
-- One Kafka consumer per env. Created on `POST /api/envs`, torn down on `DELETE`.
+- **Env config persists across restarts** via SQLite (`Microsoft.Data.Sqlite`). The DB is one tiny file at `Harness:Sqlite:Path` (default `notif-harness.db` next to the API; in Docker overridden to `/data/notif-harness.db` on the `notif-harness-data` named volume). On boot, every saved env is rehydrated and its Kafka consumer auto-starts.
+- One Kafka consumer per env. Created on `POST /api/envs` (or rehydration), torn down on `DELETE`.
 - Redis is a pure cache — no persistence. `POST /api/envs/{id}/reload-cache` (or `POST /test/sql`) repopulates from SQL.
 - Real dispatch is **off** — `dispatch` stage emits a "would-send" log only (PRD §12 q#8).
 - The 12 stages map roughly to the listener's `MessageService` methods; see [PLAN.md](PLAN.md) Section 4 for the table.
+
+### Wiping persisted state
+
+```bash
+docker compose down -v          # removes containers AND the SQLite volume
+# or, surgically:
+docker volume rm notif-harness-data
+```
+
+For local dev (no docker): delete `backend/src/NotifHarness.Api/notif-harness.db`.

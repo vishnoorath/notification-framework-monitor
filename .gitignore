@@ -14,3 +14,10 @@ KafkaMetadataListner/
 # OS
 .DS_Store
 Thumbs.db
+
+# Local SQLite (env-config store) — see backend/.../Config/EnvRepository.cs
+# In docker this lives on the `notif-harness-data` named volume instead.
+**/notif-harness.db
+**/notif-harness.db-journal
+**/notif-harness.db-wal
+**/notif-harness.db-shm
