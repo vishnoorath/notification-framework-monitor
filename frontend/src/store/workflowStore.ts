@@ -48,6 +48,21 @@ export const BUFFER_SIZE_OPTIONS = [25, 50, 100, 500] as const;
 export type BufferSize = (typeof BUFFER_SIZE_OPTIONS)[number];
 const DEFAULT_CAP: BufferSize = 100;
 
+// Drop up to `target` items from the tail of `ids`, never removing `selectedId`.
+// Used by every cap-shrinking path (ingestBatch, setCap, hydrate) so the right-
+// side inspector never loses its currently-selected message while a flood of
+// new messages pushes older ones off the ring. Returns the set of ids to drop.
+function dropTailExcept(ids: string[], target: number, selectedId: string | null): Set<string> {
+  const toDrop = new Set<string>();
+  if (target <= 0) return toDrop;
+  for (let i = ids.length - 1; i >= 0 && toDrop.size < target; i--) {
+    const id = ids[i];
+    if (id === selectedId) continue;
+    toDrop.add(id);
+  }
+  return toDrop;
+}
+
 function mergeEvent(existing: LiveMessage | undefined, ev: WorkflowEvent): LiveMessage {
   const stageKey = ev.stage;
   if (existing) {
@@ -109,16 +124,20 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
     // Shrinking the cap prunes in place so the user sees the smaller buffer
     // immediately, without waiting for the next SSE batch. Growing is a no-op
     // on the buffer itself — new inserts accumulate up to the new ceiling.
-    let { messages, messageIds } = get();
-    if (messageIds.length > n) {
-      const dropped = messageIds.slice(n);
-      messageIds = messageIds.slice(0, n);
-      messages = { ...messages };
-      for (const id of dropped) delete messages[id];
-      set({ cap: n, messages, messageIds });
-    } else {
-      set({ cap: n });
+    // The currently-selected message is always preserved (pinned) so the
+    // right-side inspector never loses context on a cap change.
+    const { messages: cur, messageIds: curIds, selectedMessageId: pinned } = get();
+    if (curIds.length > n) {
+      const toDrop = dropTailExcept(curIds, curIds.length - n, pinned);
+      if (toDrop.size > 0) {
+        const messages = { ...cur };
+        for (const id of toDrop) delete messages[id];
+        const messageIds = curIds.filter((id) => !toDrop.has(id));
+        set({ cap: n, messages, messageIds });
+        return;
+      }
     }
+    set({ cap: n });
   },
 
   ingestBatch: (events) => {
@@ -146,15 +165,21 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
       }
     }
 
-    // Apply ring cap once at the end of the batch.
+    // Apply ring cap once at the end of the batch. The currently-selected
+    // message is pinned (never dropped) so the right-side inspector stays
+    // alive even when a flood of new events would otherwise push it out.
     const cap = state.cap;
+    const pinned = state.selectedMessageId;
     if (messageIds.length > cap) {
-      if (!messageIdsCloned) {
-        messageIds = messageIds.slice();
-        messageIdsCloned = true;
+      const toDrop = dropTailExcept(messageIds, messageIds.length - cap, pinned);
+      if (toDrop.size > 0) {
+        if (!messageIdsCloned) {
+          messageIds = messageIds.slice();
+          messageIdsCloned = true;
+        }
+        for (const id of toDrop) delete messages[id];
+        messageIds = messageIds.filter((id) => !toDrop.has(id));
       }
-      const dropped = messageIds.splice(cap);
-      for (const id of dropped) delete messages[id];
     }
 
     set({ messages, messageIds });
@@ -163,7 +188,7 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
   hydrate: (msgs) => {
     // Build initial state from a /messages snapshot (REST). Newest-first per backend ring.
     const messages: Record<string, LiveMessage> = {};
-    const messageIds: string[] = [];
+    let messageIds: string[] = [];
     for (const m of msgs) {
       const order: (StageName | string)[] = [];
       const stages: Partial<Record<string, WorkflowEvent>> = {};
@@ -189,11 +214,16 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
       messageIds.push(m.messageId);
     }
     // Honour the current cap — if the user shrank the buffer after a /messages
-    // fetch with a larger limit, drop the tail.
+    // fetch with a larger limit, drop the tail. Pinned to the currently-
+    // selected message for the same reason as ingestBatch above.
     const cap = get().cap;
+    const pinned = get().selectedMessageId;
     if (messageIds.length > cap) {
-      const dropped = messageIds.splice(cap);
-      for (const id of dropped) delete messages[id];
+      const toDrop = dropTailExcept(messageIds, messageIds.length - cap, pinned);
+      if (toDrop.size > 0) {
+        for (const id of toDrop) delete messages[id];
+        messageIds = messageIds.filter((id) => !toDrop.has(id));
+      }
     }
     set({ messages, messageIds });
   },

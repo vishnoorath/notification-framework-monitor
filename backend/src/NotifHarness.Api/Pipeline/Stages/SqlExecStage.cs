@@ -67,27 +67,67 @@ public sealed class SqlExecStage : IStage
             return;
         }
 
-        foreach (var (sqlKey, block) in blocks)
+        // Track every block that was supposed to run so we can label the
+        // unexecuted tail when a block returns no rows. Dictionary iteration
+        // order in C# matches insertion order (sql1, sql2, sql3, …) so the
+        // tail is well-defined without resorting to a sort.
+        var allKeys = blocks.Keys.ToList();
+
+        for (var i = 0; i < allKeys.Count; i++)
         {
+            var sqlKey = allKeys[i];
+            var block = blocks[sqlKey];
             try
             {
                 var row = await ExecuteBlockAsync(conn, block, env.InputResult, ct);
                 env.SqlResults[sqlKey] = row;
-                executedSummary[sqlKey] = new { columns = row.Keys.ToArray(), rowFound = row.Count > 0 };
+                var rowFound = row.Count > 0;
+                executedSummary[sqlKey] = new { columns = row.Keys.ToArray(), rowFound };
+
+                if (!rowFound)
+                {
+                    // Empty result is treated as a chain failure: the block
+                    // ran cleanly but the lookup didn't return the row that
+                    // downstream stages (output_map, route_substitute,
+                    // dispatch) depend on. Short-circuit and label the
+                    // never-executed tail in the output so the operator
+                    // can see exactly which links were skipped because of
+                    // this one.
+                    var skipped = allKeys.GetRange(i + 1, allKeys.Count - i - 1).ToArray();
+
+                    _log.LogInformation(
+                        "sql block {SqlKey} returned no rows for env {EnvId} (msg {MessageId}); short-circuiting {SkippedCount} subsequent block(s)",
+                        sqlKey, env.EnvId, env.MessageId, skipped.Length);
+
+                    ctx.Emit(new WorkflowEvent(env.MessageId, env.EnvId, Name, StageStatus.Fail,
+                        startedAt, sw.ElapsedMilliseconds,
+                        Input: new
+                        {
+                            blocks = allKeys.ToArray(),
+                            failedBlock = sqlKey,
+                            stmt = block.Stmt,
+                            params_ = block.Params,
+                        },
+                        Output: new { executed = executedSummary, skipped },
+                        Error: $"block '{sqlKey}' returned no rows"));
+                    ctx.ShortCircuit = new PipelineShortCircuit { Status = StageStatus.Fail };
+                    return;
+                }
             }
             catch (Exception ex)
             {
                 _log.LogWarning(ex, "sql block {SqlKey} failed", sqlKey);
+                var skipped = allKeys.GetRange(i + 1, allKeys.Count - i - 1).ToArray();
                 ctx.Emit(new WorkflowEvent(env.MessageId, env.EnvId, Name, StageStatus.Fail,
                     startedAt, sw.ElapsedMilliseconds,
                     Input: new
                     {
-                        blocks = blocks.Keys.ToArray(),
+                        blocks = allKeys.ToArray(),
                         failedBlock = sqlKey,
                         stmt = block.Stmt,
                         params_ = block.Params,
                     },
-                    Output: new { partial = executedSummary },
+                    Output: new { partial = executedSummary, skipped },
                     Error: ex.Message));
                 ctx.ShortCircuit = new PipelineShortCircuit { Status = StageStatus.Fail };
                 return;
