@@ -23,11 +23,16 @@ interface WorkflowState {
   messages: Record<string, LiveMessage>;
   messageIds: string[];         // newest-first display order
   selectedMessageId: string | null;
+  // User-tunable cap on how many messages to keep in the live buffer.
+  // Hydration fetches this many from /messages; SSE ingest prunes to this size.
+  // Allowed values exposed to the UI: 25, 50, 100, 500 (matches backend ring cap).
+  cap: number;
 
   // Actions
   setEnv: (envId: string | null) => void;
   setConnected: (b: boolean) => void;
   setHeartbeat: (ts: string) => void;
+  setCap: (n: number) => void;
   /**
    * Apply a batch of workflow events with ONE Zustand set() at the end.
    * This is the main performance lever for high event rates — previously
@@ -39,7 +44,9 @@ interface WorkflowState {
   clear: () => void;
 }
 
-const MAX_MESSAGES = 500;       // mirrors backend ring cap
+export const BUFFER_SIZE_OPTIONS = [25, 50, 100, 500] as const;
+export type BufferSize = (typeof BUFFER_SIZE_OPTIONS)[number];
+const DEFAULT_CAP: BufferSize = 100;
 
 function mergeEvent(existing: LiveMessage | undefined, ev: WorkflowEvent): LiveMessage {
   const stageKey = ev.stage;
@@ -81,6 +88,7 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
   messages: {},
   messageIds: [],
   selectedMessageId: null,
+  cap: DEFAULT_CAP,
 
   setEnv: (envId) => {
     if (get().envId === envId) return;
@@ -95,6 +103,23 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
   },
   setConnected: (b) => set({ connected: b }),
   setHeartbeat: (ts) => set({ lastHeartbeatAt: ts }),
+
+  setCap: (n) => {
+    if (n === get().cap) return;
+    // Shrinking the cap prunes in place so the user sees the smaller buffer
+    // immediately, without waiting for the next SSE batch. Growing is a no-op
+    // on the buffer itself — new inserts accumulate up to the new ceiling.
+    let { messages, messageIds } = get();
+    if (messageIds.length > n) {
+      const dropped = messageIds.slice(n);
+      messageIds = messageIds.slice(0, n);
+      messages = { ...messages };
+      for (const id of dropped) delete messages[id];
+      set({ cap: n, messages, messageIds });
+    } else {
+      set({ cap: n });
+    }
+  },
 
   ingestBatch: (events) => {
     if (events.length === 0) return;
@@ -122,12 +147,13 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
     }
 
     // Apply ring cap once at the end of the batch.
-    if (messageIds.length > MAX_MESSAGES) {
+    const cap = state.cap;
+    if (messageIds.length > cap) {
       if (!messageIdsCloned) {
         messageIds = messageIds.slice();
         messageIdsCloned = true;
       }
-      const dropped = messageIds.splice(MAX_MESSAGES);
+      const dropped = messageIds.splice(cap);
       for (const id of dropped) delete messages[id];
     }
 
@@ -161,6 +187,13 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
         order,
       };
       messageIds.push(m.messageId);
+    }
+    // Honour the current cap — if the user shrank the buffer after a /messages
+    // fetch with a larger limit, drop the tail.
+    const cap = get().cap;
+    if (messageIds.length > cap) {
+      const dropped = messageIds.splice(cap);
+      for (const id of dropped) delete messages[id];
     }
     set({ messages, messageIds });
   },

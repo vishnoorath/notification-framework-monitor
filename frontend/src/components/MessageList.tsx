@@ -55,16 +55,18 @@ export function MessageList({
   messages,
   selectedId,
   onSelect,
+  emptyText,
 }: {
   messageIds: string[];
   messages: Record<string, LiveMessage>;
   selectedId: string | null;
   onSelect: (id: string) => void;
+  emptyText?: string;
 }) {
   if (messageIds.length === 0) {
     return (
       <div className="flex flex-1 items-center justify-center p-6 text-center text-sm text-muted-foreground">
-        Waiting for messages…
+        {emptyText ?? "Waiting for messages…"}
       </div>
     );
   }
